@@ -191,6 +191,10 @@ body.modoTV #hudTV{display:flex;position:absolute;right:8px;top:8px;bottom:auto;
 #dicaInstalar{margin:10px 0 0;padding:10px 12px;border-radius:12px;background:rgba(0,0,0,.45);
   border:1px solid rgba(212,160,23,.4);color:var(--texto);font-size:15px;line-height:1.45;text-align:left}
 #dicaInstalar b{color:var(--amarelo)}
+/* ---------- Compartilhar ---------- */
+#avisoCompartilhar{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:50;max-width:90vw;
+  background:rgba(7,4,15,.95);border:1px solid rgba(212,160,23,.6);color:var(--texto);padding:10px 16px;border-radius:12px;
+  font:600 15px "Exo 2",system-ui,sans-serif;text-align:center}
 </style>
 </head>
 <body>
@@ -238,6 +242,7 @@ body.modoTV #hudTV{display:flex;position:absolute;right:8px;top:8px;bottom:auto;
     <p class="marca">por Beto Legall</p>
     <p class="sub" style="margin-bottom:22px">Cante bem... ou junte-se a nós.</p>
     <button class="btn rosa grande" id="btnEntrar" style="max-width:360px">ENTRAR NO PALCO</button>
+    <button class="btn fantasma btnCompartilhar" style="max-width:360px;width:100%;margin-top:14px">COMPARTILHAR COM OS AMIGOS</button>
     <div id="caixaInstalar" class="escondido">
       <button class="btn fantasma" id="btnInstalar">INSTALAR O APP NO CELULAR</button>
       <p id="dicaInstalar" class="escondido"></p>
@@ -343,8 +348,11 @@ body.modoTV #hudTV{display:flex;position:absolute;right:8px;top:8px;bottom:auto;
     <ol id="ranking"></ol>
     <p class="dica" id="semRanking">Ninguém sobreviveu ainda. Você tem coragem?</p>
     <button class="btn fantasma" id="btnLimpar" style="margin-top:10px">Limpar ranking</button>
+    <button class="btn rosa btnCompartilhar" style="margin-top:10px;width:100%">COMPARTILHAR O APP</button>
   </section>
 </div>
+
+<div id="avisoCompartilhar" class="escondido"></div>
 
 <!-- TELA DA NOTA -->
 <div id="telaNota">
@@ -382,11 +390,32 @@ const LIMIAR_VOZ = 0.40;                   // abaixo disso, o som não parece a 
 let media = null, intro = null, introN = 0, introPronta = false, janela = [];   // o som da música: aprendido na introdução e em média longa
 let gravesJan = [], gravesIntro = 0;                               // graves, para saber o volume da música           // histórico de tons para o desenho
 
-/* INÍCIO FUNÇÃO: novasEstatisticas — zera os contadores da apresentação */
+/* INÍCIO FUNÇÃO: novasEstatisticas — zera os contadores da apresentação
+   Regras da avaliação (combinadas com o José):
+   - o "relógio" só começa quando o app ouve a voz do cantor (1 segundo quase seguido);
+   - pausas curtas (até 8 s) contam: respiração, fim de frase;
+   - pausas longas (mais de 8 s) são intervalo instrumental: o relógio pausa, sem punição;
+   - a nota final é a média de trechos de 15 s de canto. */
 function novasEstatisticas(){
-  return {quadros:0, comVoz:0, somaEnergia:0, comTom:0, firmes:0, tomAnterior:0};
+  return {
+    quadros:0,            // medições desde o fim da introdução (20 por segundo)
+    tomAnterior:0,
+    iniciou:false,        // já ouviu a voz do cantor?
+    recente:[],           // últimas medições antes de começar (para detectar o início)
+    pendente:[],          // silêncio guardado: se a voz voltar em até 8 s, ele conta; se não, é intervalo
+    vozTotal:0,           // medições com voz (tempo cantado)
+    canto:0,              // tempo de canto: voz + pausas curtas (o relógio da avaliação)
+    intervalo:0,          // tempo de intervalos longos (mais de 8 s sem voz) entre trechos cantados
+    trecho:novoTrecho(),  // trecho de 15 s em andamento
+    trechos:[],           // trechos fechados
+    janela:[]             // últimos 10 s de canto (para o termômetro ao vivo)
+  };
 }
 /* FIM FUNÇÃO: novasEstatisticas */
+
+/* INÍCIO FUNÇÃO: novoTrecho — um trecho vazio de 15 s */
+function novoTrecho(){ return {n:0, voz:0, somaE:0, comTom:0, firmes:0}; }
+/* FIM FUNÇÃO: novoTrecho */
 
 // Chave da API do YouTube para a busca. Pode ficar vazia: aí o app usa a que foi colada em "Configurar a busca".
 const CHAVE_YOUTUBE = 'AIzaSyAzngorhrP6NH4rQhFnKm2kI_uCC1qgG98';   // travada para funcionar só em betodigital08.github.io
@@ -770,15 +799,40 @@ function detectarTom(){
 }
 /* FIM FUNÇÃO: detectarTom */
 
-/* INÍCIO FUNÇÃO: calcularPartes — transforma os contadores em porcentagens */
-function calcularPartes(){
-  const q = Math.max(est.quadros,1);
-  const presenca = Math.min(1, (est.comVoz/q)/0.5);   // cantando metade do tempo já vale nota cheia (músicas têm partes só instrumentais)
-  const energia = est.comVoz ? Math.min(1, Math.max(0, (est.somaEnergia/est.comVoz - 2)/6)) : 0;
-  const firmeza = est.comTom > 10 ? Math.min(1, (est.firmes/est.comTom)/0.75) : 0;
+/* INÍCIO FUNÇÃO: partesDe — Presença, Energia e Firmeza de um conjunto de medições (0 a 1)
+   Mais exigente que antes, para não encostar no máximo fácil:
+   - Presença cheia: cantar 75% do tempo de canto;
+   - Energia cheia: voz bem acima da música;
+   - Firmeza cheia: segurar a nota em 85% dos momentos com nota clara. */
+function partesDe(t){
+  const presenca = t.n ? Math.min(1, (t.voz/t.n)/0.75) : 0;
+  const energia = t.voz ? Math.min(1, Math.max(0, (t.somaE/t.voz - 2)/8)) : 0;
+  const firmeza = t.comTom > 10 ? Math.min(1, (t.firmes/t.comTom)/0.85) : 0;
   return {presenca, energia, firmeza};
 }
-/* FIM FUNÇÃO: calcularPartes */
+/* FIM FUNÇÃO: partesDe */
+
+/* INÍCIO FUNÇÃO: brutoDe — junta as três partes numa medição de 30 a 100 */
+function brutoDe(p){ return Math.min(100, 30 + (0.4*p.presenca + 0.3*p.energia + 0.3*p.firmeza)*70); }
+/* FIM FUNÇÃO: brutoDe */
+
+/* INÍCIO FUNÇÃO: somarMedicoes — junta várias medições num resumo (para a janela do termômetro) */
+function somarMedicoes(lista){
+  const t = novoTrecho();
+  for(const m of lista){ t.n++; if(m.v){ t.voz++; t.somaE += m.e; } if(m.tom){ t.comTom++; if(m.firme) t.firmes++; } }
+  return t;
+}
+/* FIM FUNÇÃO: somarMedicoes */
+
+/* INÍCIO FUNÇÃO: contarMedicao — coloca uma medição no relógio da avaliação */
+function contarMedicao(m){
+  est.canto++;
+  const t = est.trecho;
+  t.n++; if(m.v){ t.voz++; t.somaE += m.e; } if(m.tom){ t.comTom++; if(m.firme) t.firmes++; }
+  if(t.n >= 300){ est.trechos.push(t); est.trecho = novoTrecho(); }      // 300 medições = 15 s
+  est.janela.push(m); if(est.janela.length > 200) est.janela.shift();     // 200 medições = 10 s
+}
+/* FIM FUNÇÃO: contarMedicao */
 
 /* INÍCIO FUNÇÃO: ciclo — roda 20 vezes por segundo ouvindo o microfone */
 function ciclo(){
@@ -795,30 +849,47 @@ function ciclo(){
   if(fase!=='cantando') return;
 
   est.quadros++;
+  // 1) o que aconteceu nesta medição
+  const m = {v: voz > 2, e: voz, tom:false, firme:false};
   let tomAgora = 0;
-  if(voz > 2){                        // tem voz acima da música = está cantando
-    est.comVoz++;
-    est.somaEnergia += voz;
+  if(m.v){                            // tem voz acima da música = está cantando
     const t = detectarTom();
     if(t.clareza > 0.6 && t.freq){
-      est.comTom++;
-      tomAgora = t.freq;
-      if(est.tomAnterior){
-        const semitons = Math.abs(12*Math.log2(t.freq/est.tomAnterior));
-        if(semitons < 0.7) est.firmes++;  // segurou a nota firme
-      }
+      m.tom = true; tomAgora = t.freq;
+      if(est.tomAnterior) m.firme = Math.abs(12*Math.log2(t.freq/est.tomAnterior)) < 0.7;   // segurou a nota firme
       est.tomAnterior = t.freq;
     }
   }else est.tomAnterior = 0;
 
+  // 2) relógio da avaliação
+  if(!est.iniciou){
+    est.recente.push(m); if(est.recente.length > 20) est.recente.shift();
+    if(est.recente.filter(x=>x.v).length >= 16){            // 1 segundo (quase) seguido de voz: começou!
+      est.iniciou = true;
+      for(const x of est.recente){ contarMedicao(x); if(x.v) est.vozTotal++; }
+    }
+  }else if(m.v){
+    if(est.pendente.length <= 160) est.pendente.forEach(contarMedicao);   // pausa curta: conta no relógio
+    else est.intervalo += est.pendente.length;                             // pausa longa: intervalo, não conta
+    est.pendente = [];
+    contarMedicao(m); est.vozTotal++;
+  }else{
+    est.pendente.push(m);
+  }
+
+  // 3) painel ao vivo
   trilha.push(tomAgora); if(trilha.length>160) trilha.shift();
   if(est.quadros % 4 === 0){
-    const p = calcularPartes();
-    $('mPresenca').textContent = Math.round(p.presenca*100)+'%';
-    $('mEnergia').textContent = Math.round(p.energia*100)+'%';
-    $('mEstab').textContent = Math.round(p.firmeza*100)+'%';
     desenharTrilha();
-    if(est.quadros > 20) mostrarTermometro(notaParcial());
+    if(!est.iniciou){ mostrarTermometro(0, 'Esperando voz'); return; }
+    if(est.pendente.length > 160){ mostrarTermometro(undefined, 'Intervalo...'); return; }
+    if(est.janela.length >= 40){
+      const p = partesDe(somarMedicoes(est.janela));
+      $('mPresenca').textContent = Math.round(p.presenca*100)+'%';
+      $('mEnergia').textContent = Math.round(p.energia*100)+'%';
+      $('mEstab').textContent = Math.round(p.firmeza*100)+'%';
+      mostrarTermometro(Math.round(brutoDe(p)));
+    }
   }
 }
 /* FIM FUNÇÃO: ciclo */
@@ -908,26 +979,27 @@ const FAIXAS = [
   {ate:999, nota:[90,100], termo:'Imortal'}         // muito bom   -> IMORTAL
 ];
 
-/* INÍCIO FUNÇÃO: cantou — a pessoa cantou o suficiente para ser avaliada? */
-function cantou(){
-  const q = Math.max(est.quadros,1);
-  return est.comVoz >= 60 && est.comVoz/q >= 0.08;     // pelo menos 3 segundos de voz e 8% da música
-}
+/* INÍCIO FUNÇÃO: cantou — a pessoa cantou o suficiente para ser avaliada? (pelo menos 3 s de voz) */
+function cantou(){ return est.iniciou && est.vozTotal >= 60; }
 /* FIM FUNÇÃO: cantou */
 
-/* INÍCIO FUNÇÃO: medicaoBruta — o desempenho medido, de 30 a 100 (sem sorteio) */
+/* INÍCIO FUNÇÃO: medicaoBruta — desempenho final: média dos trechos de 15 s de canto (30 a 100) */
 function medicaoBruta(){
-  const p = calcularPartes();
-  return {bruto: Math.min(100, 30 + (0.4*p.presenca + 0.3*p.energia + 0.3*p.firmeza)*70), p};
+  const lista = est.trechos.slice();
+  if(est.trecho.n >= 100 || !lista.length) lista.push(est.trecho);                 // último trecho, se tiver 5 s ou mais
+  else { const u = lista[lista.length-1]; for(const k in u) u[k] += est.trecho[k]; } // senão junta no anterior
+  let soma = 0, peso = 0; const p = {presenca:0, energia:0, firmeza:0};
+  for(const t of lista){
+    if(!t.n) continue;
+    const pt = partesDe(t);
+    soma += brutoDe(pt)*t.n; peso += t.n;
+    for(const k in p) p[k] += pt[k]*t.n;
+  }
+  if(!peso) return {bruto:30, p};
+  for(const k in p) p[k] /= peso;
+  return {bruto: soma/peso, p};
 }
 /* FIM FUNÇÃO: medicaoBruta */
-
-/* INÍCIO FUNÇÃO: notaParcial — desempenho até o momento, para o termômetro (0 a 100) */
-function notaParcial(){
-  if(!cantou()) return 0;
-  return Math.round(medicaoBruta().bruto);
-}
-/* FIM FUNÇÃO: notaParcial */
 
 /* INÍCIO FUNÇÃO: nomeDaFaixa — nome que aparece no termômetro */
 function nomeDaFaixa(bruto){
@@ -937,24 +1009,28 @@ function nomeDaFaixa(bruto){
 /* FIM FUNÇÃO: nomeDaFaixa */
 
 /* INÍCIO FUNÇÃO: mostrarTermometro — enche o termômetro e mostra o nome da faixa */
-function mostrarTermometro(n){
+function mostrarTermometro(n, rotulo){
   ['', 'TV'].forEach(suf=>{
-    $('termoCapa'+suf).style.width = (n==null ? 100 : 100-n) + '%';
-    $('termoNum'+suf).textContent = n==null ? '--' : nomeDaFaixa(n);
+    if(n !== undefined) $('termoCapa'+suf).style.width = (n==null ? 100 : 100-n) + '%';   // undefined = mantém onde está
+    $('termoNum'+suf).textContent = rotulo || (n==null ? '--' : nomeDaFaixa(n));
   });
 }
 /* FIM FUNÇÃO: mostrarTermometro */
 
 /* INÍCIO FUNÇÃO: calcularNota — nota final: decide a faixa e sorteia dentro dela */
 function calcularNota(){
+  if(!cantou()) return {nota: Math.round(Math.random()*15), p:{presenca:0, energia:0, firmeza:0}};   // não cantou: 0 a 15
   const {bruto, p} = medicaoBruta();
-  if(est.quadros < 60 || !cantou()) return {nota: Math.round(Math.random()*15), p};      // não cantou: 0 a 15
   const i = FAIXAS.findIndex(f=>bruto < f.ate);
   const [lo, hi] = FAIXAS[i].nota;
   const deBaixo = i===0 ? 30 : FAIXAS[i-1].ate, deCima = Math.min(FAIXAS[i].ate, 100);
   const posicao = Math.min(1, Math.max(0, (bruto - deBaixo)/Math.max(1, deCima - deBaixo)));  // onde caiu dentro da faixa
   const sorte = 0.5*posicao + 0.5*Math.random();                                           // metade mérito, metade sorte
-  return {nota: Math.round(lo + (hi-lo)*sorte), p};
+  let nota = Math.round(lo + (hi-lo)*sorte);
+  // regras contra "esperteza":
+  if(est.canto < 600) nota = Math.min(nota, 69);                                           // menos de 30 s de canto: no máximo "Sobreviveu"
+  if(est.intervalo > est.canto) nota = Math.min(nota, 54);                                 // calado mais da metade: no máximo "Por um fio"
+  return {nota, p};
 }
 /* FIM FUNÇÃO: calcularNota */
 
@@ -1110,7 +1186,7 @@ async function terminar(){
   el.classList.remove('tremendo');
   el.textContent = nota;
   $('frase').textContent = fraseDaNota(nota);
-  $('detalhes').textContent = 'Presença '+Math.round(p.presenca*100)+'% · Energia '+Math.round(p.energia*100)+'% · Firmeza '+Math.round(p.firmeza*100)+'%';
+  $('detalhes').textContent = 'Cantou ' + Math.round(est.canto/20) + ' s · Presença '+Math.round(p.presenca*100)+'% · Energia '+Math.round(p.energia*100)+'% · Firmeza '+Math.round(p.firmeza*100)+'%';
   // primeiro a voz sombria, depois aplausos (70+) ou a risada (MORREU)
   const durVoz = await tocarVoz(vozDaNota(nota));
   await esperar(durVoz*1000 + 250);
@@ -1283,6 +1359,31 @@ window.addEventListener('beforeinstallprompt', e=>{
 window.addEventListener('appinstalled', ()=>{ $('caixaInstalar').classList.add('escondido'); });
 if(!jaInstalado()) $('caixaInstalar').classList.remove('escondido');   // mostra o botão sempre que não estiver instalado
 $('btnInstalar').onclick = instalarApp;
+
+/* ================== BOTÃO "COMPARTILHAR" ================== */
+const LINK_APP = 'https://betodigital08.github.io/canta-ou-morre/';
+const TEXTO_CONVITE = 'Bora ver se você sobrevive? 💀🎤 Canta ou Morre, o karaokê das caveiras. Abra no Chrome e toque em "Instalar o app":';
+
+/* INÍCIO FUNÇÃO: avisoRapido — mostra uma mensagem rápida embaixo da tela */
+function avisoRapido(txt){
+  const a = $('avisoCompartilhar'); a.textContent = txt; a.classList.remove('escondido');
+  clearTimeout(window._avisoTempo); window._avisoTempo = setTimeout(()=>a.classList.add('escondido'), 3500);
+}
+/* FIM FUNÇÃO: avisoRapido */
+
+/* INÍCIO FUNÇÃO: compartilharApp — abre a lista do celular (WhatsApp, Telegram...) com a mensagem pronta */
+async function compartilharApp(){
+  // 1) jeito normal do celular: abre a lista de apps para compartilhar
+  if(navigator.share){
+    try{ await navigator.share({title:'Canta ou Morre', text:TEXTO_CONVITE, url:LINK_APP}); return; }
+    catch(e){ if(e && e.name==='AbortError') return; }      // a pessoa desistiu: tudo bem
+  }
+  // 2) sem isso: copia a mensagem e abre o WhatsApp
+  try{ await navigator.clipboard.writeText(TEXTO_CONVITE + ' ' + LINK_APP); avisoRapido('Convite copiado! Cole no WhatsApp ou onde quiser.'); }catch(e){}
+  window.open('https://wa.me/?text=' + encodeURIComponent(TEXTO_CONVITE + ' ' + LINK_APP), '_blank');
+}
+/* FIM FUNÇÃO: compartilharApp */
+document.querySelectorAll('.btnCompartilhar').forEach(b=>b.onclick = compartilharApp);
 }
 </script>
 </body>
